@@ -60,22 +60,24 @@ def decode_heatmaps(heatmaps: np.ndarray, subpixel: bool = True) -> np.ndarray:
 
 @torch.no_grad()
 def predict_heatmaps_tta(model: torch.nn.Module, imgs: torch.Tensor, use_flip: bool = True) -> np.ndarray:
-    """Predice le heatmap con eventuale Test-Time Augmentation (Horizontal Flip)."""
-    hm = model(imgs)
-    if use_flip:
-        imgs_flip = torch.flip(imgs, dims=[3])
-        hm_flip = model(imgs_flip)
-        hm_flip = torch.flip(hm_flip, dims=[3])
+    """Predice le heatmap con eventuale Test-Time Augmentation (Horizontal Flip) e mixed precision su GPU."""
+    use_amp = imgs.is_cuda
+    with torch.amp.autocast("cuda", enabled=use_amp):
+        hm = model(imgs)
+        if use_flip:
+            imgs_flip = torch.flip(imgs, dims=[3])
+            hm_flip = model(imgs_flip)
+            hm_flip = torch.flip(hm_flip, dims=[3])
 
-        # Riallinea i canali destra/sinistra dopo l'unflip
-        hm_flip_aligned = hm_flip.clone()
-        for left_idx, right_idx in FLIP_PAIRS:
-            hm_flip_aligned[:, left_idx] = hm_flip[:, right_idx]
-            hm_flip_aligned[:, right_idx] = hm_flip[:, left_idx]
+            # Riallinea i canali destra/sinistra dopo l'unflip
+            hm_flip_aligned = hm_flip.clone()
+            for left_idx, right_idx in FLIP_PAIRS:
+                hm_flip_aligned[:, left_idx] = hm_flip[:, right_idx]
+                hm_flip_aligned[:, right_idx] = hm_flip[:, left_idx]
 
-        hm = 0.5 * (hm + hm_flip_aligned)
+            hm = 0.5 * (hm + hm_flip_aligned)
 
-    return hm.cpu().numpy()
+    return hm.float().cpu().numpy()
 
 
 def heatmaps_to_original_coords(
