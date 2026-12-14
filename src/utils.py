@@ -31,36 +31,61 @@ from src.dataset import (
 def decode_heatmaps(heatmaps: np.ndarray, subpixel: bool = True) -> np.ndarray:
     """
     Estrae le coordinate (x, y) nello spazio della heatmap (0-based).
+    Se subpixel=True applica DARK (sviluppo di Taylor al 2° ordine su log-Gaussiana, CVPR 2020).
     heatmaps: shape (B, 16, H, W)
     Ritorna:  coords shape (B, 16, 2)
     """
     B, J, H, W = heatmaps.shape
-    flat = heatmaps.reshape(B, J, -1)
-    idx = np.argmax(flat, axis=2)
+    if not subpixel:
+        flat = heatmaps.reshape(B, J, -1)
+        idx = np.argmax(flat, axis=2)
+        xs = (idx % W).astype(np.float32)
+        ys = (idx // W).astype(np.float32)
+        return np.stack([xs, ys], axis=-1)
 
-    xs = (idx % W).astype(np.float32)
-    ys = (idx // W).astype(np.float32)
+    xs = np.zeros((B, J), dtype=np.float32)
+    ys = np.zeros((B, J), dtype=np.float32)
 
-    if subpixel:
-        # Raffinamento sub-pixel (fit quadratico locale sui vicini del picco)
-        for b in range(B):
-            for j in range(J):
-                px = int(xs[b, j])
-                py = int(ys[b, j])
-                hm = heatmaps[b, j]
-                if 1 <= px < W - 1:
-                    diff_x = hm[py, px + 1] - hm[py, px - 1]
-                    xs[b, j] += 0.25 * np.sign(diff_x)
-                if 1 <= py < H - 1:
-                    diff_y = hm[py + 1, px] - hm[py - 1, px]
-                    ys[b, j] += 0.25 * np.sign(diff_y)
+    for b in range(B):
+        for j in range(J):
+            hm = heatmaps[b, j]
+            max_val = float(np.max(hm))
+            if max_val > 0.0:
+                hm_smooth = cv2.GaussianBlur(hm, (11, 11), 2.0)
+                s_max = float(np.max(hm_smooth))
+                if s_max > 1e-6:
+                    hm = hm_smooth * (max_val / s_max)
+
+            idx = int(np.argmax(hm))
+            px = idx % W
+            py = idx // W
+            xs[b, j] = float(px)
+            ys[b, j] = float(py)
+
+            if 1 <= px < W - 1 and 1 <= py < H - 1:
+                patch = np.log(np.maximum(hm[py - 1 : py + 2, px - 1 : px + 2], 1e-6))
+                dx = 0.5 * (patch[1, 2] - patch[1, 0])
+                dy = 0.5 * (patch[2, 1] - patch[0, 1])
+                dxx = patch[1, 2] - 2.0 * patch[1, 1] + patch[1, 0]
+                dyy = patch[2, 1] - 2.0 * patch[1, 1] + patch[0, 1]
+                dxy = 0.25 * (patch[2, 2] - patch[2, 0] - patch[0, 2] + patch[0, 0])
+
+                det = dxx * dyy - dxy * dxy
+                if dxx < -1e-4 and dyy < -1e-4 and det > 1e-6:
+                    off_x = -(dyy * dx - dxy * dy) / det
+                    off_y = -(-dxy * dx + dxx * dy) / det
+                    xs[b, j] += float(np.clip(off_x, -0.75, 0.75))
+                    ys[b, j] += float(np.clip(off_y, -0.75, 0.75))
+                else:
+                    xs[b, j] += 0.25 * float(np.sign(dx))
+                    ys[b, j] += 0.25 * float(np.sign(dy))
 
     return np.stack([xs, ys], axis=-1)
 
 
 @torch.no_grad()
 def predict_heatmaps_tta(model: torch.nn.Module, imgs: torch.Tensor, use_flip: bool = True) -> np.ndarray:
-    """Predice le heatmap con eventuale Test-Time Augmentation (Horizontal Flip) e mixed precision su GPU."""
+    """Predice le heatmap con Test-Time Augmentation (Horizontal Flip riallineata) e mixed precision."""
     use_amp = imgs.is_cuda
     with torch.amp.autocast("cuda", enabled=use_amp):
         hm = model(imgs)
@@ -75,7 +100,20 @@ def predict_heatmaps_tta(model: torch.nn.Module, imgs: torch.Tensor, use_flip: b
                 hm_flip_aligned[:, left_idx] = hm_flip[:, right_idx]
                 hm_flip_aligned[:, right_idx] = hm_flip[:, left_idx]
 
-            hm = 0.5 * (hm + hm_flip_aligned)
+            # Correzione esatta dello sfasamento sub-pixel (+0.75 px per stride=4) dovuto al flip su griglia
+            stride_x = imgs.shape[3] / float(hm.shape[3])
+            shift_hm = (stride_x - 1.0) / stride_x
+            B, _, H, W = hm_flip_aligned.shape
+            gy, gx = torch.meshgrid(
+                torch.linspace(-1.0, 1.0, H, device=hm.device, dtype=torch.float32),
+                torch.linspace(-1.0, 1.0, W, device=hm.device, dtype=torch.float32) - shift_hm * (2.0 / max(W - 1, 1)),
+                indexing="ij",
+            )
+            grid = torch.stack([gx, gy], dim=-1).unsqueeze(0).expand(B, -1, -1, -1)
+            hm_flip_aligned = torch.nn.functional.grid_sample(
+                hm_flip_aligned.float(), grid, mode="bilinear", padding_mode="border", align_corners=True
+            )
+            hm = 0.5 * (hm.float() + hm_flip_aligned)
 
     return hm.float().cpu().numpy()
 
