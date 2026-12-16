@@ -146,6 +146,56 @@ def heatmaps_to_original_coords(
     return coords_orig
 
 
+def pose_nms(
+    boxes: np.ndarray,
+    scores: np.ndarray,
+    keypoints: np.ndarray,
+    iou_thresh: float = 0.55,
+    kpt_dist_ratio: float = 0.06,
+) -> list:
+    """
+    Pose-aware Non-Maximum Suppression:
+    Elimina i box duplicati attorno alla STESSA persona, ma conserva persone DISTINTE
+    anche quando i loro bounding box si sovrappongono fortemente (es. due persone di profilo).
+    Ritorna la lista degli indici da mantenere ordinati per score decrescente.
+    """
+    if len(boxes) == 0:
+        return []
+
+    order = np.argsort(-scores)
+    keep = []
+
+    for idx in order:
+        box_c = boxes[idx]
+        kps_c = keypoints[idx]
+        is_duplicate = False
+
+        for kept_idx in keep:
+            box_k = boxes[kept_idx]
+            kps_k = keypoints[kept_idx]
+
+            x1 = max(float(box_c[0]), float(box_k[0]))
+            y1 = max(float(box_c[1]), float(box_k[1]))
+            x2 = min(float(box_c[2]), float(box_k[2]))
+            y2 = min(float(box_c[3]), float(box_k[3]))
+            inter = max(0.0, x2 - x1) * max(0.0, y2 - y1)
+            area_c = max(0.0, float(box_c[2] - box_c[0])) * max(0.0, float(box_c[3] - box_c[1]))
+            area_k = max(0.0, float(box_k[2] - box_k[0])) * max(0.0, float(box_k[3] - box_k[1]))
+            iou = inter / (area_c + area_k - inter + 1e-6)
+
+            if iou > iou_thresh:
+                diag = float(np.hypot(box_k[2] - box_k[0], box_k[3] - box_k[1]))
+                mean_kp_dist = float(np.linalg.norm(kps_c - kps_k, axis=1).mean())
+                if mean_kp_dist < kpt_dist_ratio * max(diag, 1.0):
+                    is_duplicate = True
+                    break
+
+        if not is_duplicate:
+            keep.append(int(idx))
+
+    return keep
+
+
 # ---------------------------------------------------------------------------
 # 2. Valutazione Metriche (identica a evaluation.ipynb + PCKh per giunto)
 # ---------------------------------------------------------------------------
