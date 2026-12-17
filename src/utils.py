@@ -182,7 +182,15 @@ def pose_nms(
             area_c = max(0.0, float(box_c[2] - box_c[0])) * max(0.0, float(box_c[3] - box_c[1]))
             area_k = max(0.0, float(box_k[2] - box_k[0])) * max(0.0, float(box_k[3] - box_k[1]))
             iou = inter / (area_c + area_k - inter + 1e-6)
+            containment = inter / (area_c + 1e-6)
+            area_ratio = area_c / (area_k + 1e-6)
 
+            # Caso 1: Frammento corporeo (es. singolo braccio mosso) contenuto dentro una persona già rilevata
+            if containment > 0.80 and area_ratio < 0.45 and float(scores[idx]) < 0.55:
+                is_duplicate = True
+                break
+
+            # Caso 2: Box sovrapposti che predicono lo stesso identico scheletro
             if iou > iou_thresh:
                 diag = float(np.hypot(box_k[2] - box_k[0], box_k[3] - box_k[1]))
                 mean_kp_dist = float(np.linalg.norm(kps_c - kps_k, axis=1).mean())
