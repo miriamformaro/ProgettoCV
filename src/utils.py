@@ -124,14 +124,17 @@ def heatmaps_to_original_coords(
     scales: np.ndarray,
     input_size=(192, 256),
     subpixel: bool = True,
-) -> np.ndarray:
+    return_conf: bool = False,
+):
     """
     Decodifica un batch di heatmap (B, 16, hm_h, hm_w) e proietta i keypoint
     nello spazio dell'immagine originale (coordinate 0-based).
+    Se return_conf=True, restituisce anche la confidenza di picco (B, 16) di ciascun giunto.
     """
     B, _, hm_h, hm_w = heatmaps.shape
     in_w, in_h = input_size
     coords_hm = decode_heatmaps(heatmaps, subpixel=subpixel)  # (B, 16, 2)
+    kpt_conf = np.max(heatmaps, axis=(2, 3)).astype(np.float32)  # (B, 16)
 
     # Scala dallo spazio heatmap allo spazio crop (input_size)
     coords_crop = coords_hm.copy()
@@ -143,6 +146,8 @@ def heatmaps_to_original_coords(
         inv_trans = get_affine_transform(centers[b], scales[b], 0.0, input_size, inv=True)
         coords_orig[b] = apply_affine_to_points(coords_crop[b], inv_trans)
 
+    if return_conf:
+        return coords_orig, kpt_conf
     return coords_orig
 
 
