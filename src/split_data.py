@@ -87,24 +87,3 @@ def create_train_val_split(
     print(f"  Val  : {len(val_df)} persone | {val_df['image_name'].nunique()} immagini | {len(val_groups)} video")
     print(f"  File salvati in: {output_dir}")
     return train_df, val_df, val_gt
-
-
-def create_subset_by_video(df: pd.DataFrame, frac: float = 0.25, seed: int = 42) -> pd.DataFrame:
-    """Estrae una porzione del training set mantenendo i video (vidx) interi, per test rapidi."""
-    groups = df["vidx"].where(df["vidx"].notna(), df["image_name"]).astype(str)
-    splitter = GroupShuffleSplit(n_splits=1, train_size=frac, random_state=seed)
-    sub_idx, _ = next(splitter.split(df, groups=groups))
-    return df.iloc[sub_idx].reset_index(drop=True)
-
-
-if __name__ == "__main__":
-    import argparse
-
-    parser = argparse.ArgumentParser(description="Crea split Train/Val per vidx")
-    parser.add_argument("--train_pkl", type=str, required=True)
-    parser.add_argument("--output_dir", type=str, default="./splits")
-    parser.add_argument("--val_size", type=float, default=0.15)
-    parser.add_argument("--seed", type=int, default=42)
-    args = parser.parse_args()
-
-    create_train_val_split(args.train_pkl, args.output_dir, args.val_size, args.seed)

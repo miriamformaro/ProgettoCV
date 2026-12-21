@@ -1,25 +1,28 @@
 """
 Utility principali:
-- Decodifica heatmap -> coordinate 0-based (argmax o sub-pixel quadratico/Taylor)
-- Inferenza con Flip TTA (con swap simmetrico MPII)
-- Valutazione metriche 100% identica a evaluation.ipynb (+ breakdown per giunto)
-- Validatore automatico di matricola.json
-- Visualizzazione scheletro MPII
+- Decodifica heatmap -> coordinate 0-based (sub-pixel DARK / Taylor al 2° ordine)
+- Inferenza con Flip TTA (con swap simmetrico MPII) e Pipeline Top-Down completa
+- Pose-NMS, Valutazione metriche (identica a evaluation.ipynb), Validatore JSON e Plot scheletro
 """
 import json
 import math
+import os
 import cv2
 import numpy as np
 import torch
 from scipy.optimize import linear_sum_assignment
 from torchvision.ops import box_iou
+from tqdm import tqdm
 
 from src.dataset import (
     FLIP_PAIRS,
+    IMAGENET_MEAN,
+    IMAGENET_STD,
     JOINT_NAMES,
     NUM_KEYPOINTS,
     SKELETON,
     apply_affine_to_points,
+    bbox_to_center_scale,
     get_affine_transform,
 )
 
@@ -30,19 +33,12 @@ from src.dataset import (
 
 def decode_heatmaps(heatmaps: np.ndarray, subpixel: bool = True) -> np.ndarray:
     """
-    Estrae le coordinate (x, y) nello spazio della heatmap (0-based).
-    Se subpixel=True applica DARK (sviluppo di Taylor al 2° ordine su log-Gaussiana, CVPR 2020).
+    Estrae le coordinate (x, y) nello spazio della heatmap (0-based)
+    applicando DARK (sviluppo di Taylor al 2° ordine su log-Gaussiana, CVPR 2020).
     heatmaps: shape (B, 16, H, W)
     Ritorna:  coords shape (B, 16, 2)
     """
     B, J, H, W = heatmaps.shape
-    if not subpixel:
-        flat = heatmaps.reshape(B, J, -1)
-        idx = np.argmax(flat, axis=2)
-        xs = (idx % W).astype(np.float32)
-        ys = (idx // W).astype(np.float32)
-        return np.stack([xs, ys], axis=-1)
-
     xs = np.zeros((B, J), dtype=np.float32)
     ys = np.zeros((B, J), dtype=np.float32)
 
@@ -207,6 +203,120 @@ def pose_nms(
             keep.append(int(idx))
 
     return keep
+
+
+def run_topdown_pipeline(
+    img_names: list,
+    img_dir: str,
+    detector,
+    pose_model: torch.nn.Module,
+    device: torch.device,
+    input_size=(192, 256),
+    batch_size: int = 64,
+    det_conf: float = 0.30,
+    det_iou: float = 0.85,
+    det_imgsz: int = 960,
+    chunk_size: int = 16,
+    pad: float = 1.25,
+    desc: str = "Top-Down Inference",
+):
+    """
+    Pipeline Top-Down End-to-End orientata alla massima Recall (Punto 8 della Guida):
+    1. Rilevazione persone con detector YOLO (conf=0.30, iou=0.85, imgsz=960, TTA).
+    2. Stima dei 16 keypoint con ViTPose + Flip TTA + DARK.
+    3. Filtro anti-falsi positivi su sfondo/rocce (detector + pose confidence) e Pose-NMS.
+    4. Calibrazione monotona degli score in [0.50, 1.00] per score_threshold=0.5.
+    Ritorna (predictions, kpt_vis_plot).
+    """
+    predictions = {}
+    kpt_vis_plot = {}
+    aspect_ratio = input_size[0] / input_size[1]
+
+    for i in tqdm(range(0, len(img_names), chunk_size), desc=desc):
+        batch_names = img_names[i : i + chunk_size]
+        batch_paths = [os.path.join(img_dir, name) for name in batch_names]
+        det_results = detector.predict(
+            batch_paths, conf=det_conf, iou=det_iou, imgsz=det_imgsz,
+            augment=True, classes=[0], batch=chunk_size, verbose=False,
+        )
+
+        all_crops, all_centers, all_scales, mapping = [], [], [], []
+        per_img_boxes, per_img_scores = {}, {}
+
+        for img_name, img_path, res in zip(batch_names, batch_paths, det_results):
+            predictions[img_name] = {}
+            boxes = res.boxes.xyxy.cpu().numpy()
+            scores = res.boxes.conf.cpu().numpy()
+            if len(boxes) == 0:
+                continue
+
+            img_rgb = cv2.cvtColor(cv2.imread(img_path), cv2.COLOR_BGR2RGB)
+            per_img_boxes[img_name] = boxes
+            per_img_scores[img_name] = scores
+
+            for b_idx, box in enumerate(boxes):
+                c, s = bbox_to_center_scale(box, aspect_ratio=aspect_ratio, pad=pad)
+                trans = get_affine_transform(c, s, 0.0, input_size, inv=False)
+                crop = cv2.warpAffine(img_rgb, trans, input_size, flags=cv2.INTER_LINEAR)
+                crop_norm = (crop.astype(np.float32) / 255.0 - IMAGENET_MEAN) / IMAGENET_STD
+                all_crops.append(crop_norm.transpose(2, 0, 1))
+                all_centers.append(c)
+                all_scales.append(s)
+                mapping.append((img_name, b_idx))
+
+        if not all_crops:
+            continue
+
+        kps_all, conf_all = [], []
+        for j in range(0, len(all_crops), batch_size):
+            crop_tensor = torch.from_numpy(np.stack(all_crops[j : j + batch_size])).to(device)
+            hm_np = predict_heatmaps_tta(pose_model, crop_tensor, use_flip=True)
+            kps_chunk, conf_chunk = heatmaps_to_original_coords(
+                hm_np,
+                np.stack(all_centers[j : j + batch_size]),
+                np.stack(all_scales[j : j + batch_size]),
+                input_size=input_size,
+                subpixel=True,
+                return_conf=True,
+            )
+            kps_all.append(kps_chunk)
+            conf_all.append(conf_chunk)
+
+        kps_all = np.concatenate(kps_all, axis=0)
+        conf_all = np.concatenate(conf_all, axis=0)
+        assert kps_all.shape[1:] == (NUM_KEYPOINTS, 2), f"Attesi {NUM_KEYPOINTS} keypoint, trovati {kps_all.shape}"
+
+        img_to_kps = {name: {} for name in per_img_boxes}
+        img_to_conf = {name: {} for name in per_img_boxes}
+        for (img_name, b_idx), kp, cf in zip(mapping, kps_all, conf_all):
+            img_to_kps[img_name][b_idx] = kp
+            img_to_conf[img_name][b_idx] = cf
+
+        for img_name, boxes in per_img_boxes.items():
+            scores = per_img_scores[img_name]
+            kps_img = np.stack([img_to_kps[img_name][b_idx] for b_idx in range(len(boxes))], axis=0)
+            conf_img = np.stack([img_to_conf[img_name][b_idx] for b_idx in range(len(boxes))], axis=0)
+
+            top6_pose_conf = np.sort(conf_img, axis=1)[:, -6:].mean(axis=1)
+            valid_human = (scores >= 0.55) | (top6_pose_conf >= 0.30)
+            boxes, scores, kps_img, conf_img = (
+                boxes[valid_human], scores[valid_human], kps_img[valid_human], conf_img[valid_human]
+            )
+            if len(boxes) == 0:
+                continue
+
+            keep_indices = pose_nms(boxes, scores, kps_img, iou_thresh=0.55, kpt_dist_ratio=0.06)
+            kpt_vis_plot[img_name] = {}
+
+            for out_idx, b_idx in enumerate(keep_indices):
+                predictions[img_name][str(out_idx)] = {
+                    "bbox": [float(v) for v in boxes[b_idx]],
+                    "scores": float(0.50 + 0.50 * scores[b_idx]),
+                    "keypoints": kps_img[b_idx].tolist(),
+                }
+                kpt_vis_plot[img_name][str(out_idx)] = np.where(conf_img[b_idx] >= 0.22, 1, -1)
+
+    return predictions, kpt_vis_plot
 
 
 # ---------------------------------------------------------------------------
