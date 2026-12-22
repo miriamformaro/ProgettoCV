@@ -47,7 +47,7 @@ def decode_heatmaps(heatmaps: np.ndarray, subpixel: bool = True) -> np.ndarray:
             hm = heatmaps[b, j]
             max_val = float(np.max(hm))
             if max_val > 0.0:
-                hm_smooth = cv2.GaussianBlur(hm, (9, 9), 1.5)
+                hm_smooth = cv2.GaussianBlur(hm, (11, 11), 2.0)
                 s_max = float(np.max(hm_smooth))
                 if s_max > 1e-6:
                     hm = hm_smooth * (max_val / s_max)
@@ -151,13 +151,15 @@ def pose_nms(
     boxes: np.ndarray,
     scores: np.ndarray,
     keypoints: np.ndarray,
+    confidences: np.ndarray = None,
     iou_thresh: float = 0.55,
     kpt_dist_ratio: float = 0.06,
+    kpt_conf_thresh: float = 0.25,
 ) -> list:
     """
     Pose-aware Non-Maximum Suppression:
-    Elimina i box duplicati attorno alla STESSA persona, ma conserva persone DISTINTE
-    anche quando i loro bounding box si sovrappongono fortemente (es. due persone di profilo).
+    Elimina i box duplicati attorno alla STESSA persona (confrontando solo i keypoint visibili/affidabili),
+    ma conserva persone DISTINTE anche quando i loro bounding box si sovrappongono fortemente.
     Ritorna la lista degli indici da mantenere ordinati per score decrescente.
     """
     if len(boxes) == 0:
@@ -191,13 +193,24 @@ def pose_nms(
                 is_duplicate = True
                 break
 
-            # Caso 2: Box sovrapposti che predicono lo stesso identico scheletro
+            # Caso 2: Box sovrapposti che predicono lo stesso scheletro (solo sui keypoint affidabili)
             if iou > iou_thresh:
                 diag = float(np.hypot(box_k[2] - box_k[0], box_k[3] - box_k[1]))
-                mean_kp_dist = float(np.linalg.norm(kps_c - kps_k, axis=1).mean())
-                if mean_kp_dist < kpt_dist_ratio * max(diag, 1.0):
-                    is_duplicate = True
-                    break
+                if confidences is not None:
+                    vis = (confidences[idx] >= kpt_conf_thresh) | (confidences[kept_idx] >= kpt_conf_thresh)
+                    if int(vis.sum()) >= 3:
+                        mean_kp_dist = float(np.linalg.norm(kps_c[vis] - kps_k[vis], axis=1).mean())
+                        if mean_kp_dist < kpt_dist_ratio * max(diag, 1.0):
+                            is_duplicate = True
+                            break
+                    elif iou > 0.70:
+                        is_duplicate = True
+                        break
+                else:
+                    mean_kp_dist = float(np.linalg.norm(kps_c - kps_k, axis=1).mean())
+                    if mean_kp_dist < kpt_dist_ratio * max(diag, 1.0):
+                        is_duplicate = True
+                        break
 
         if not is_duplicate:
             keep.append(int(idx))
@@ -305,16 +318,38 @@ def run_topdown_pipeline(
             if len(boxes) == 0:
                 continue
 
-            keep_indices = pose_nms(boxes, scores, kps_img, iou_thresh=0.55, kpt_dist_ratio=0.06)
+            keep_indices = pose_nms(
+                boxes, scores, kps_img, confidences=conf_img,
+                iou_thresh=0.55, kpt_dist_ratio=0.06, kpt_conf_thresh=0.25,
+            )
             kpt_vis_plot[img_name] = {}
 
             for out_idx, b_idx in enumerate(keep_indices):
+                box = boxes[b_idx]
+                kps_b = kps_img[b_idx]
+                cf_b = conf_img[b_idx]
                 predictions[img_name][str(out_idx)] = {
-                    "bbox": [float(v) for v in boxes[b_idx]],
+                    "bbox": [float(v) for v in box],
                     "scores": float(0.50 + 0.50 * scores[b_idx]),
-                    "keypoints": kps_img[b_idx].tolist(),
+                    "keypoints": kps_b.tolist(),
                 }
-                kpt_vis_plot[img_name][str(out_idx)] = np.where(conf_img[b_idx] >= 0.22, 1, -1)
+                # Maschera grafica: arti periferici nascosti se conf < 0.22;
+                # giunti del tronco/testa coperti (es. zaino) mostrati come occlusi (0) se interni al box e conf >= 0.08
+                vis_b = np.where(cf_b >= 0.22, 1, -1)
+                bw = max(float(box[2] - box[0]), 1.0)
+                bh = max(float(box[3] - box[1]), 1.0)
+                torso_head_indices = [7, 8, 9, 12, 13]
+                if cf_b[2] >= 0.22 or cf_b[3] >= 0.22:
+                    torso_head_indices.append(6)
+                for j in torso_head_indices:
+                    if vis_b[j] == -1 and cf_b[j] >= 0.08:
+                        in_box = (
+                            (box[0] - 0.05 * bw <= kps_b[j, 0] <= box[2] + 0.05 * bw)
+                            and (box[1] - 0.05 * bh <= kps_b[j, 1] <= box[3] + 0.05 * bh)
+                        )
+                        if in_box:
+                            vis_b[j] = 0
+                kpt_vis_plot[img_name][str(out_idx)] = vis_b
 
     return predictions, kpt_vis_plot
 

@@ -119,7 +119,7 @@ def generate_heatmaps(
     visibility: np.ndarray,
     input_size=(192, 256),
     hm_size=(48, 64),
-    sigma: float = 1.5,
+    sigma: float = 2.0,
 ):
     """
     Genera 16 heatmap gaussiane 2D di dimensione (16, hm_h, hm_w) e i pesi (16,).
@@ -163,7 +163,7 @@ class MPIIPoseDataset(Dataset):
         img_dir: str,
         input_size=(192, 256),   # (width, height)
         hm_size=(48, 64),        # (width, height)
-        sigma: float = 1.5,
+        sigma: float = 2.0,
         pad: float = 1.25,
         is_train: bool = True,
         gt_matlab_index: bool = True,
@@ -219,10 +219,10 @@ class MPIIPoseDataset(Dataset):
                     visibility[[left_idx, right_idx]] = visibility[[right_idx, left_idx]]
                     valid_mask[[left_idx, right_idx]] = valid_mask[[right_idx, left_idx]]
 
-            # 2. Random Scale (±25%) e Rotation (±30°)
+            # 2. Random Scale (±25%) e Rotation (±45°)
             scale = scale * random.uniform(0.75, 1.25)
             if random.random() < 0.6:
-                rot = random.uniform(-30.0, 30.0)
+                rot = random.uniform(-45.0, 45.0)
 
         # Crop affine -> input_size (W, H)
         trans = get_affine_transform(center, scale, rot, self.input_size, inv=False)
