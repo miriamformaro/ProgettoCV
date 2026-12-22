@@ -119,7 +119,7 @@ def generate_heatmaps(
     visibility: np.ndarray,
     input_size=(192, 256),
     hm_size=(48, 64),
-    sigma: float = 2.0,
+    sigma: float = 1.5,
 ):
     """
     Genera 16 heatmap gaussiane 2D di dimensione (16, hm_h, hm_w) e i pesi (16,).
@@ -163,7 +163,7 @@ class MPIIPoseDataset(Dataset):
         img_dir: str,
         input_size=(192, 256),   # (width, height)
         hm_size=(48, 64),        # (width, height)
-        sigma: float = 2.0,
+        sigma: float = 1.5,
         pad: float = 1.25,
         is_train: bool = True,
         gt_matlab_index: bool = True,

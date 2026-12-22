@@ -47,7 +47,7 @@ def decode_heatmaps(heatmaps: np.ndarray, subpixel: bool = True) -> np.ndarray:
             hm = heatmaps[b, j]
             max_val = float(np.max(hm))
             if max_val > 0.0:
-                hm_smooth = cv2.GaussianBlur(hm, (11, 11), 2.0)
+                hm_smooth = cv2.GaussianBlur(hm, (9, 9), 1.5)
                 s_max = float(np.max(hm_smooth))
                 if s_max > 1e-6:
                     hm = hm_smooth * (max_val / s_max)
