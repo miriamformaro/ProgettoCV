@@ -219,10 +219,10 @@ class MPIIPoseDataset(Dataset):
                     visibility[[left_idx, right_idx]] = visibility[[right_idx, left_idx]]
                     valid_mask[[left_idx, right_idx]] = valid_mask[[right_idx, left_idx]]
 
-            # 2. Random Scale (±25%) e Rotation (±45°)
+            # 2. Random Scale (±25%) e Rotation (±90°)
             scale = scale * random.uniform(0.75, 1.25)
             if random.random() < 0.6:
-                rot = random.uniform(-45.0, 45.0)
+                rot = random.uniform(-90.0, 90.0)
 
         # Crop affine -> input_size (W, H)
         trans = get_affine_transform(center, scale, rot, self.input_size, inv=False)
