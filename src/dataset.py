@@ -1,12 +1,3 @@
-"""
-Dataset PyTorch per Single-Person 2D Pose Estimation (16 keypoint MPII).
-Gestisce:
-- Conversione 1-based (Matlab) -> 0-based (Python) sui keypoint GT
-- Gestione NaN / visibilità (-1 mascherato, 0 e 1 inclusi come in evaluation.ipynb)
-- Crop affine 256x192 con aspect ratio 4:3 e padding 1.25x
-- Data augmentation: Horizontal Flip (con swap dx/sx MPII), Scale, Rotation, Color Jitter
-- Generazione di 16 heatmap gaussiane 64x48
-"""
 import os
 import random
 import cv2
@@ -14,7 +5,6 @@ import numpy as np
 import torch
 from torch.utils.data import Dataset
 
-# Costanti ufficiali MPII (NON CAMBIARE L'ORDINE)
 NUM_KEYPOINTS = 16
 
 JOINT_NAMES = [
@@ -58,10 +48,6 @@ IMAGENET_STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
 
 
 def bbox_to_center_scale(bbox, aspect_ratio: float = 192.0 / 256.0, pad: float = 1.25):
-    """
-    Converte una bounding box [x1, y1, x2, y2] in (center, scale_wh)
-    mantenendo l'aspect ratio desiderato e aggiungendo un margine (pad).
-    """
     x1, y1, x2, y2 = [float(v) for v in bbox]
     w = max(x2 - x1, 1.0)
     h = max(y2 - y1, 1.0)
@@ -77,11 +63,6 @@ def bbox_to_center_scale(bbox, aspect_ratio: float = 192.0 / 256.0, pad: float =
 
 
 def get_affine_transform(center, scale, rot_deg: float, output_size, inv: bool = False):
-    """
-    Calcola la matrice affine 2x3 che mappa il crop centrato in `center`
-    di dimensione `scale=(w, h)` (ruotato di `rot_deg`) nell'immagine `output_size=(out_w, out_h)`.
-    Se `inv=True`, restituisce la trasformazione inversa (output -> immagine originale).
-    """
     out_w, out_h = output_size
     src_w, src_h = scale[0], scale[1]
 
@@ -108,7 +89,6 @@ def get_affine_transform(center, scale, rot_deg: float, output_size, inv: bool =
 
 
 def apply_affine_to_points(pts: np.ndarray, trans: np.ndarray) -> np.ndarray:
-    """Applica una matrice affine 2x3 a un array di punti (N, 2)."""
     ones = np.ones((pts.shape[0], 1), dtype=np.float32)
     pts_h = np.concatenate([pts, ones], axis=1)  # (N, 3)
     return (pts_h @ trans.T).astype(np.float32)
@@ -121,11 +101,6 @@ def generate_heatmaps(
     hm_size=(48, 64),
     sigma: float = 2.0,
 ):
-    """
-    Genera 16 heatmap gaussiane 2D di dimensione (16, hm_h, hm_w) e i pesi (16,).
-    - visibility >= 0 (visibile o occluso ma annotato) -> peso 1.0 se dentro la heatmap
-    - visibility < 0  (non annotato / NaN)             -> peso 0.0 (escluso dalla loss)
-    """
     in_w, in_h = input_size
     hm_w, hm_h = hm_size
     stride_x = in_w / hm_w
@@ -155,8 +130,6 @@ def generate_heatmaps(
 
 
 class MPIIPoseDataset(Dataset):
-    """Dataset PyTorch per il training e la validazione dello Stage 2 (Pose Estimation)."""
-
     def __init__(
         self,
         df,
@@ -194,7 +167,7 @@ class MPIIPoseDataset(Dataset):
         keypoints = np.asarray(row["keypoints"], dtype=np.float32).copy()
         visibility = np.asarray(row["visibility"], dtype=np.int64).copy()
 
-        # Conversione Matlab 1-based -> Python 0-based (solo per keypoint annotati)
+        # Conversione Matlab 1-based -> Python 0-based
         valid_mask = (visibility >= 0) & (~np.isnan(keypoints[:, 0])) & (~np.isnan(keypoints[:, 1]))
         if self.gt_matlab_index:
             keypoints[valid_mask] -= 1.0
@@ -206,7 +179,7 @@ class MPIIPoseDataset(Dataset):
         center, scale = bbox_to_center_scale(bbox, aspect_ratio=aspect_ratio, pad=self.pad)
         rot = 0.0
 
-        # Data Augmentation (solo in training)
+        # Data Augmentation
         if self.is_train:
             # 1. Random Horizontal Flip + swap coppie simmetriche MPII
             if random.random() < 0.5:
@@ -232,7 +205,7 @@ class MPIIPoseDataset(Dataset):
         if valid_mask.any():
             keypoints[valid_mask] = apply_affine_to_points(keypoints[valid_mask], trans)
 
-        # 3. Color Jitter leggero (solo in training)
+        # 3. Color Jitter (solo in training)
         if self.is_train and random.random() < 0.5:
             alpha = random.uniform(0.85, 1.15)  # contrasto
             beta = random.uniform(-15.0, 15.0)  # luminosità

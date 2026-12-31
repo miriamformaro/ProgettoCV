@@ -1,7 +1,3 @@
-"""
-Modulo per lo split Train/Validation raggruppato per video (vidx)
-e per la generazione di val_gt.json nello stesso formato di test_gt.json.
-"""
 import json
 import os
 import numpy as np
@@ -10,7 +6,6 @@ from sklearn.model_selection import GroupShuffleSplit
 
 
 def _to_python(obj):
-    """Converte ricorsivamente array numpy e scalari in tipi nativi Python per JSON."""
     if isinstance(obj, np.ndarray):
         return [_to_python(x) for x in obj.tolist()]
     if isinstance(obj, (np.floating, float)):
@@ -23,10 +18,6 @@ def _to_python(obj):
 
 
 def dataframe_to_gt_json(df: pd.DataFrame) -> dict:
-    """
-    Converte un DataFrame (stile train.pkl / val_split.pkl) nel dizionario JSON
-    compatibile al 100% con evaluation.ipynb e test_gt.json.
-    """
     gt_dict = {}
     for img_name, group in df.groupby("image_name", sort=False):
         gt_dict[str(img_name)] = {}
@@ -48,15 +39,9 @@ def create_train_val_split(
     val_size: float = 0.15,
     seed: int = 42,
 ):
-    """
-    Divide train.pkl in train_split.pkl e val_split.pkl garantendo che tutte le
-    immagini dello stesso video (vidx) finiscano nello stesso split (zero data leakage).
-    Se vidx manca, usa image_name come fallback.
-    """
     os.makedirs(output_dir, exist_ok=True)
     df = pd.read_pickle(train_pkl_path).reset_index(drop=True)
 
-    # Raggruppamento per video ID con fallback su image_name se vidx è NaN
     groups = df["vidx"].where(df["vidx"].notna(), df["image_name"]).astype(str)
 
     splitter = GroupShuffleSplit(n_splits=1, test_size=val_size, random_state=seed)

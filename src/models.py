@@ -1,26 +1,12 @@
-"""
-Modello per Stage 2 (2D Pose Estimation a 16 keypoint MPII):
-- ViTPosePose: ViTPose-Base pre-addestrato su MS COCO Pose (17 kp) e adattato
-  tassativamente ai 16 keypoint MPII nell'ordine ufficiale 0..15 con warm-start anatomico.
-"""
 import torch
 import torch.nn as nn
 
 
 def count_parameters(model: nn.Module) -> int:
-    """Restituisce il numero di parametri addestrabili del modello (stile lezioni)."""
     return sum(p.numel() for p in model.parameters() if p.requires_grad)
 
 
 class ViTPosePose(nn.Module):
-    """
-    ViTPose-Base pre-addestrato su MS COCO Pose (17 keypoint, ~150k pose umane)
-    e adattato tassativamente ai 16 keypoint MPII nell'ordine ufficiale 0..15.
-    Inizializza i 12 giunti condivisi copiando direttamente i filtri pre-addestrati COCO
-    e i 4 giunti centrali (Pelvis, Thorax, Upper Neck, Head Top) dalla media anatomica.
-    Input:  (B, 3, 256, 192) -> Output: (B, 16, 64, 48)
-    """
-
     def __init__(
         self,
         model_id: str = "usyd-community/vitpose-base-simple",
@@ -32,7 +18,7 @@ class ViTPosePose(nn.Module):
 
         if pretrained:
             base = VitPoseForPoseEstimation.from_pretrained(model_id)
-            old_conv = base.head.conv  # Conv2d(768, 17, kernel_size=3, padding=1)
+            old_conv = base.head.conv
             new_conv = nn.Conv2d(
                 old_conv.in_channels,
                 num_keypoints,
